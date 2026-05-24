@@ -1,0 +1,215 @@
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+#include <Adafruit_ADXL345_U.h>
+#include <Adafruit_Sensor.h>
+#include <DHT.h>
+
+LiquidCrystal_I2C lcd(0x27,16,2);
+Adafruit_ADXL345_Unified accel = Adafruit_ADXL345_Unified(12345);
+
+#define SW420_PIN 34
+#define LED_PIN 18
+
+#define IN1 26
+#define IN2 27
+#define ENA 25
+
+#define DHTPIN 4
+#define DHTTYPE DHT11
+
+DHT dht(DHTPIN, DHTTYPE);
+
+float prevZ = 0;
+int peakCount = 0;
+unsigned long startTime;
+
+bool firstCycleComplete = false;
+
+void setup()
+{
+  Serial.begin(115200);
+
+  pinMode(SW420_PIN, INPUT);
+  pinMode(LED_PIN, OUTPUT);
+
+  pinMode(IN1, OUTPUT);
+  pinMode(IN2, OUTPUT);
+  pinMode(ENA, OUTPUT);
+
+  lcd.init();
+  lcd.backlight();
+
+  dht.begin();
+
+  if(!accel.begin())
+  {
+    while(1);
+  }
+
+  // Start Motor
+  digitalWrite(IN1,HIGH);
+  digitalWrite(IN2,LOW);
+  analogWrite(ENA,200);
+
+  lcd.print("Motor Starting");
+  delay(2000);
+  lcd.clear();
+
+  startTime = millis();
+}
+
+void loop()
+{
+  int swValue = digitalRead(SW420_PIN);
+  float temperature = dht.readTemperature();
+
+  float sumSquares = 0;
+  float sum = 0;
+  float peak_vibration = 0;
+
+  float ax, ay, az;
+  float vibration;
+
+  const int samples = 50;
+
+  // ---- Collect vibration samples ----
+  for(int i=0;i<samples;i++)
+  {
+    sensors_event_t event;
+    accel.getEvent(&event);
+
+    ax = event.acceleration.x;
+    ay = event.acceleration.y;
+    az = event.acceleration.z;
+
+    vibration = sqrt(ax*ax + ay*ay + az*az);
+
+    sumSquares += vibration * vibration;
+    sum += vibration;
+
+    if(vibration > peak_vibration)
+      peak_vibration = vibration;
+
+    // Improved peak detection
+    if(abs(az - prevZ) > 0.3)
+      peakCount++;
+
+    prevZ = az;
+
+    delay(5);
+  }
+
+  // ---- Feature Calculations ----
+  float rms_vibration = sqrt(sumSquares / samples);
+  float moving_avg_vibration = sum / samples;
+
+  float variance = pow((rms_vibration - moving_avg_vibration),2);
+  float std_dev_vibration = sqrt(variance);
+
+  int spike_count = swValue;
+
+  if(millis() - startTime >= 1000)
+  {
+    int frequency = peakCount;
+
+    // Avoid printing first empty cycle
+    if(firstCycleComplete)
+    {
+      Serial.print("Time: ");
+      Serial.print(millis());
+      Serial.print(" ms, ");
+
+      Serial.print("RMS Vib: ");
+      Serial.print(rms_vibration);
+      Serial.print(" m/s2, ");
+
+      Serial.print("Peak Vib: ");
+      Serial.print(peak_vibration);
+      Serial.print(" m/s2, ");
+
+      Serial.print("StdDev Vib: ");
+      Serial.print(std_dev_vibration);
+      Serial.print(", ");
+
+      Serial.print("MovAvg Vib: ");
+      Serial.print(moving_avg_vibration);
+      Serial.print(", ");
+
+      Serial.print("AccX: ");
+      Serial.print(ax);
+      Serial.print(", ");
+
+      Serial.print("AccY: ");
+      Serial.print(ay);
+      Serial.print(", ");
+
+      Serial.print("AccZ: ");
+      Serial.print(az);
+      Serial.print(", ");
+
+      Serial.print("Spike: ");
+      Serial.print(spike_count);
+      Serial.print(", ");
+
+      Serial.print("Temp: ");
+      Serial.print(temperature);
+      Serial.print(" C, ");
+
+      Serial.print("Freq: ");
+      Serial.print(frequency);
+      Serial.println(" Hz");
+    }
+
+    firstCycleComplete = true;
+
+    // ---- LCD Display ----
+    lcd.clear();
+    lcd.setCursor(0,0);
+    lcd.print("Temp:");
+    lcd.print(temperature);
+    lcd.print("C");
+
+    lcd.setCursor(0,1);
+    lcd.print("Freq:");
+    lcd.print(frequency);
+    lcd.print("Hz");
+
+    delay(2000);
+
+    lcd.clear();
+    lcd.setCursor(0,0);
+    lcd.print("RMS:");
+    lcd.print(rms_vibration,1);
+
+    lcd.setCursor(0,1);
+    lcd.print("Peak:");
+    lcd.print(peak_vibration,1);
+
+    // ---- MOTOR FAULT CONTROL ----
+    if(rms_vibration > 10 || temperature > 35 || swValue == 1)
+    {
+      digitalWrite(LED_PIN,HIGH);
+
+      // STOP MOTOR
+      digitalWrite(IN1,LOW);
+      digitalWrite(IN2,LOW);
+
+      lcd.clear();
+      lcd.setCursor(0,0);
+      lcd.print("FAULT DETECTED");
+      lcd.setCursor(0,1);
+      lcd.print("Motor Stopped");
+    }
+    else
+    {
+      digitalWrite(LED_PIN,LOW);
+
+      // RUN MOTOR
+      digitalWrite(IN1,HIGH);
+      digitalWrite(IN2,LOW);
+    }
+
+    peakCount = 0;
+    startTime = millis();
+  }
+}
